@@ -14,7 +14,6 @@ export interface Config {
   embeddingModel: string
   embeddingConcurrency: number
   minSemanticSimilarity: number
-  debugDistanceProbe: boolean
   // 新增：双工具（先查后发）模式
   preLLMSelection: boolean
   preLLMSelectionTopK: number
@@ -107,10 +106,4 @@ export const Config: Schema<Config> = Schema.object({
     .min(1)
     .max(20)
     .description('sticker_search 返回的候选数量上限，仅 preLLMSelection=true 时生效。'),
-  debugDistanceProbe: Schema.boolean()
-    .default(false)
-    .description(
-      '启动时探测 luna-vdb 的距离语义并打印日志。' +
-      '默认关闭。若 luna-vdb 升级后怀疑 score 计算异常，可临时开启对照日志排查。'
-    ),
 })

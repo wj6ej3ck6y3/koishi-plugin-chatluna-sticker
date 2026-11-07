@@ -4,7 +4,6 @@ declare module 'koishi' {
   interface Tables {
     sticker_occurrence: StickerOccurrence
     sticker_meta: StickerMeta
-    sticker_vdb_snapshot: StickerVdbSnapshot
   }
 }
 
@@ -27,13 +26,15 @@ export interface StickerMeta {
   useCount: number
   lastUsedAt: number
   collectedAt: number
-}
-
-export interface StickerVdbSnapshot {
-  id: string              // 固定 'main'
-  data: string            // luna-vdb serialize() 后的字节，base64 编码
-  embeddingModel: string  // 生成该快照时使用的 embeddingModel，用于换模型自动失效
-  updatedAt: number
+  // ── 新增：向量相关字段，直接内嵌在 meta 中 ──
+  /** Float32Array 序列化后的 base64 文本；空串表示尚无向量 */
+  embedding: string
+  /** 生成该向量的 embedding 模型标识；与当前配置不一致时该向量视为失效 */
+  embeddingModel: string
+  /** 向量维度，用于反序列化校验 */
+  embeddingDim: number
+  /** 生成向量时的文本内容 SHA-256；文本变更后自动触发重算 */
+  embeddingTextHash: string
 }
 
 export const name = 'auto-sticker-database'
@@ -58,12 +59,10 @@ export function apply(ctx: Context) {
     useCount: 'unsigned',
     lastUsedAt: 'unsigned',
     collectedAt: 'unsigned',
+    // 向量字段（按大字段处理）
+    embedding: { type: 'text', length: 16777215 },
+    embeddingModel: 'string(64)',
+    embeddingDim: 'unsigned',
+    embeddingTextHash: 'string(64)',
   }, { primary: 'pHash' })
-
-  ctx.model.extend('sticker_vdb_snapshot', {
-    id: 'string',
-    data: 'text',
-    embeddingModel: 'string',
-    updatedAt: 'unsigned',
-  }, { primary: 'id' })
 }

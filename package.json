@@ -1,6 +1,6 @@
 {
   "name": "koishi-plugin-chatluna-sticker",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "type": "commonjs",
@@ -40,16 +40,9 @@
   },
   "peerDependencies": {
     "koishi": "^4.17.0",
-    "koishi-plugin-chatluna": "^1.4.0",
-    "koishi-plugin-isolate-loader": "^0.1.0"
-  },
-  "peerDependenciesMeta": {
-    "koishi-plugin-isolate-loader": {
-      "optional": true
-    }
+    "koishi-plugin-chatluna": "^1.4.0"
   },
   "dependencies": {
-    "@chatluna/luna-vdb": "^1.0.0",
     "@langchain/core": "^0.3.0",
     "imghash": "^1.0.2",
     "zod": "^3.25.67"
