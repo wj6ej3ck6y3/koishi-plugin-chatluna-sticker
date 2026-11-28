@@ -401,6 +401,7 @@ export class StickerLibrary {
               '适合：有趣、有梗、能表达情绪、可复用。\n' +
               '不适合：低俗、色情、性暗示、纯截图、文字图、低质量、现实照片。\n' +
               '一旦有符合的不适合条件则忽略合适部分\n' +
+              '字符串内容中不要使用英文双引号，需要引用文字时请用「」。\n' +
               '只回复 JSON，不要解释：{"collect": true/false, "tags": ["标签1","标签2"], "description": "简短描述", "usageHint": "适合什么场景用"}',
           },
           {
@@ -935,11 +936,104 @@ export class StickerLibrary {
 
   // ── 工具方法 ──────────────────────────────────────────
   private parseJson(text: string): any {
-    try {
-      const m = text.match(/\{[\s\S]*\}/)
-      return m ? JSON.parse(m[0]) : { collect: false }
-    } catch {
-      return { collect: false }
+    const fail = { collect: false }
+    const cleaned = text.replace(/```(?:json)?/gi, '')
+    const start = cleaned.indexOf('{')
+    const end = cleaned.lastIndexOf('}')
+    if (start < 0 || end <= start) {
+      this.ctx.logger.warn(`[sticker] 判圖回覆無 JSON：${text.slice(0, 200)}`)
+      return fail
     }
+    const raw = cleaned.slice(start, end + 1)
+
+    // 層 1：標準解析
+    try { return JSON.parse(raw) } catch { /* fallthrough */ }
+
+    // 層 2：修復字串內未跳脫的引號 / 原始換行
+    try { return JSON.parse(this.repairJson(raw)) } catch { /* fallthrough */ }
+
+    // 層 3：正則抽欄位保底
+    const collectM = raw.match(/"collect"\s*:\s*(true|false)/i)
+    if (collectM) {
+      const tagsM = raw.match(/"tags"\s*:\s*\[([\s\S]*?)\]\s*,\s*"description"/)
+      const tags = tagsM
+        ? [...tagsM[1].matchAll(/"([^"]+)"/g)].map((x) => x[1])
+        : []
+      const descM = raw.match(/"description"\s*:\s*"([\s\S]*?)"\s*,\s*"usageHint"/)
+      const hintM = raw.match(/"usageHint"\s*:\s*"([\s\S]*)"\s*\}\s*$/)
+      return {
+        collect: collectM[1].toLowerCase() === 'true',
+        tags,
+        description: descM ? descM[1] : '',
+        usageHint: hintM ? hintM[1] : '',
+      }
+    }
+
+    this.ctx.logger.warn(`[sticker] 判圖 JSON 解析失敗：${text.slice(0, 200)}`)
+    return fail
+  }
+
+  /** 修復 LLM 輸出的近似 JSON：字串內的英文雙引號僅在結構位置才視為結尾，其餘跳脫 */
+  private repairJson(s: string): string {
+    const nextNonWs = (from: number) => {
+      let j = from
+      while (j < s.length && /\s/.test(s[j])) j++
+      return j
+    }
+    const stack: string[] = []
+    let out = ''
+    let inStr = false
+    let isKey = false
+    let prevSig = '' // 字串外最近一個有意義字元
+
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i]
+      if (!inStr) {
+        out += ch
+        if (ch === '"') {
+          inStr = true
+          isKey = stack[stack.length - 1] === '{' && (prevSig === '{' || prevSig === ',')
+        } else if (ch === '{' || ch === '[') {
+          stack.push(ch)
+          prevSig = ch
+        } else if (ch === '}' || ch === ']') {
+          stack.pop()
+          prevSig = ch
+        } else if (!/\s/.test(ch)) {
+          prevSig = ch
+        }
+        continue
+      }
+
+      if (ch === '\\') {
+        out += ch + (s[i + 1] ?? '')
+        i++
+        continue
+      }
+      if (ch === '\n' || ch === '\r') { out += '\\n'; continue }
+      if (ch === '\t') { out += ' '; continue }
+      if (ch !== '"') { out += ch; continue }
+
+      // 遇到引號：判斷是否為結構性結尾
+      const j = nextNonWs(i + 1)
+      const nx = s[j]
+      let closing = false
+      if (j >= s.length) closing = true
+      else if (isKey) closing = nx === ':'
+      else if (nx === '}' || nx === ']') closing = true
+      else if (nx === ',') {
+        const k = nextNonWs(j + 1)
+        closing = k >= s.length || s[k] === '"' || s[k] === '}' || s[k] === ']'
+      }
+
+      if (closing) {
+        out += '"'
+        inStr = false
+        prevSig = '"'
+      } else {
+        out += '\\"'
+      }
+    }
+    return out
   }
 }

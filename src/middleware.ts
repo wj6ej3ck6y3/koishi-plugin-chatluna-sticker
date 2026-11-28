@@ -20,8 +20,9 @@ export function apply(ctx: Context, config: Config, library: StickerLibrary) {
 
       const { canonicalHash, status, isNew } = await library.recordOccurrence(pHash)
 
-      // 首次见到 / 转入待审时落盘
-      if (isNew || status === 'pending_review') {
+      // 非 rejected 一律尝试落盘：saveImage 内部会检查文件是否已存在，
+      // 因此本地文件遗失（如手动删除）时，再次收到相同图片会自动补写
+      if (isNew || status !== 'rejected') {
         await library.saveImage(canonicalHash, buf)
       }
 

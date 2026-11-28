@@ -13,6 +13,39 @@ const toolFactory = tool as unknown as (
   opts: { name: string; description: string; schema: unknown }
 ) => unknown
 
+/** 依 magic bytes 判断真实 MIME，避免 gif/jpeg/webp 被标成 png */
+function toImageElement(buf: Buffer) {
+  let mime = 'image/png'
+  if (buf.length >= 12) {
+    if (buf.subarray(0, 4).toString('latin1') === 'GIF8') mime = 'image/gif'
+    else if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) mime = 'image/jpeg'
+    else if (
+      buf.subarray(0, 4).toString('latin1') === 'RIFF' &&
+      buf.subarray(8, 12).toString('latin1') === 'WEBP'
+    ) mime = 'image/webp'
+  }
+  return h.image(`data:${mime};base64,${buf.toString('base64')}`)
+}
+
+// 工具说明：登记处与工具对象共用同一常数（模型实际看到的是工具对象的 description）
+const SEND_DESC = '发送表情包图片。想用表情包或图片回复、表达情绪时调用。'
+const SEARCH_DESC = '检索表情包图片候选（不发图），想用表情包或图片回复时先调用，再用 sticker_send(pHash) 发送。'
+const SEND_HASH_DESC = '发送表情包图片，pHash 须来自 sticker_search，勿编造。'
+const INTENT_DESC = '情绪/场景关键词，空格分隔，勿用整句，如"开心 可爱"'
+const PHASH_DESC = 'sticker_search 返回的 16 位 pHash'
+
+const STICKER_META = {
+  source: 'extension',
+  group: 'sticker',
+  tags: ['sticker'],
+  defaultAvailability: {
+    enabled: true,
+    main: true,
+    chatluna: true,
+    characterScope: 'all',
+  },
+} as const
+
 export function apply(ctx: Context, config: Config, library: StickerLibrary) {
   // 双步发送（sticker_search → sticker_send(pHash)）仅作为
   // 未启用余弦向量匹配时的「关键词回退」兜底；
@@ -40,16 +73,14 @@ function registerSingleStepSend(
   config: Config,
   library: StickerLibrary
 ) {
-  ctx.chatluna.platform.registerTool('sticker_send', {
-    description:
-      '从本地表情库检索并发一张合适的表情包。' +
-      '当你想用表情包回复、表达情绪、活跃气氛时调用。' +
-      '参数 intent 请用简短关键词描述情绪或场景，' +
-      '多个关键词之间用空格或逗号分隔（例如"开心 可爱"、"疑惑 问号"、"点赞 赞同"），' +
-      '不要用连续整句或长词组，以便系统逐词检索更精准。',
-    selector: () => true,
-    createTool: () => createSingleStepSendTool(library, config),
-  })
+  ctx.effect(() =>
+    ctx.chatluna.platform.registerTool('sticker_send', {
+      description: SEND_DESC,
+      selector: () => true,
+      createTool: () => createSingleStepSendTool(library, config),
+      meta: STICKER_META as any,
+    })
+  )
 }
 
 function createSingleStepSendTool(library: StickerLibrary, config: Config) {
@@ -73,22 +104,16 @@ function createSingleStepSendTool(library: StickerLibrary, config: Config) {
       const buf = await library.readImage(picked.pHash)
       if (!buf) return '表情文件丢失，请用文字回复。'
 
-      await session.send(h.image(`data:image/png;base64,${buf.toString('base64')}`))
+      await session.send(toImageElement(buf))
       await library.markUsed(picked.pHash)
 
       return `已发送表情（${picked.source}）：${picked.description || picked.pHash}`
     },
     {
       name: 'sticker_send',
-      description: '从本地表情库检索并发一张合适的表情包',
+      description: SEND_DESC,
       schema: z.object({
-        intent: z
-          .string()
-          .describe(
-            '用简短关键词描述你想表达的情绪或场景，多个关键词之间用空格或逗号分隔，' +
-            '例如"嘲笑"、"开心 可爱"、"疑惑 问号"、"点赞 赞同"。' +
-            '请勿使用连续整句或长词组，以便系统逐个关键词检索。'
-          ),
+        intent: z.string().describe(INTENT_DESC),
       }),
     }
   )
@@ -103,22 +128,23 @@ function registerSearchAndSend(
 ) {
   const topK = config.preLLMSelectionTopK ?? 5
 
-  ctx.chatluna.platform.registerTool('sticker_search', {
-    description:
-      '从本地表情库检索 top-K 候选，只返回候选的 pHash / 描述 / 标签，不发送图片。' +
-      '当你想用表情包回复时，先调用本工具查看候选，再从中挑一张调用 sticker_send(pHash)。' +
-      '参数 intent 请用简短关键词描述情绪或场景，多个关键词之间用空格或逗号分隔（例如"开心 可爱"）。',
-    selector: () => true,
-    createTool: () => createSearchTool(library, config, topK),
-  })
+  ctx.effect(() =>
+    ctx.chatluna.platform.registerTool('sticker_search', {
+      description: SEARCH_DESC,
+      selector: () => true,
+      createTool: () => createSearchTool(library, config, topK),
+      meta: STICKER_META as any,
+    })
+  )
 
-  ctx.chatluna.platform.registerTool('sticker_send', {
-    description:
-      '发送指定 pHash 的表情。pHash 必须来自上一次 sticker_search 的返回结果，' +
-      '不要自己编造或凭记忆填写。如果尚未调用 sticker_search，请先调用它。',
-    selector: () => true,
-    createTool: () => createSendByHashTool(library),
-  })
+  ctx.effect(() =>
+    ctx.chatluna.platform.registerTool('sticker_send', {
+      description: SEND_HASH_DESC,
+      selector: () => true,
+      createTool: () => createSendByHashTool(library),
+      meta: STICKER_META as any,
+    })
+  )
 }
 
 function createSearchTool(
@@ -143,26 +169,20 @@ function createSearchTool(
       }
 
       const lines: string[] = [
-        `候选项（共 ${candidates.length} 条，请用 sticker_send(pHash=...) 发送选定项）：`,
+        `候选（${candidates.length} 条，选一张用 sticker_send(pHash) 发送；都不合适就用文字回复，勿编造 pHash）：`,
       ]
       candidates.forEach((c, i) => {
         const tags = c.tags.length ? c.tags.join('、') : '无'
         const desc = c.description || '(无描述)'
         lines.push(`${i + 1}. pHash=${c.pHash} | ${desc} | 标签: ${tags} | ${c.source}`)
       })
-      lines.push('若均不合适，可直接用文字回复，不要编造 pHash。')
       return lines.join('\n')
     },
     {
       name: 'sticker_search',
-      description: '从本地表情库检索候选（不发图）',
+      description: SEARCH_DESC,
       schema: z.object({
-        intent: z
-          .string()
-          .describe(
-            '用简短关键词描述情绪或场景，多个关键词之间用空格或逗号分隔，' +
-            '例如"开心 可爱"、"疑惑 问号"。'
-          ),
+        intent: z.string().describe(INTENT_DESC),
       }),
     }
   )
@@ -188,17 +208,15 @@ function createSendByHashTool(library: StickerLibrary) {
       const buf = await library.readImage(raw)
       if (!buf) return '表情文件丢失，请用文字回复。'
 
-      await session.send(h.image(`data:image/png;base64,${buf.toString('base64')}`))
+      await session.send(toImageElement(buf))
       await library.markUsed(raw)
       return `已发送：${metas[0].description || raw}`
     },
     {
       name: 'sticker_send',
-      description: '发送指定 pHash 的表情（pHash 必须来自 sticker_search）',
+      description: SEND_HASH_DESC,
       schema: z.object({
-        pHash: z
-          .string()
-          .describe('sticker_search 返回结果中的 pHash，16 位十六进制字符串。'),
+        pHash: z.string().describe(PHASH_DESC),
       }),
     }
   )
