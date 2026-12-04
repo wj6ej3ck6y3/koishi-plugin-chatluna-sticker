@@ -9,7 +9,10 @@ ChatLuna 扩展插件，让模型自主判断、收藏、发送群聊表情包�
 - **自动追踪**：监听群聊中的图片/表情，用 64-bit pHash 去重，全局累计出现次数
 - **自动收藏**：一张图出现次数达到阈值后，由 ChatLuna 多模态模型判断是否值得收藏为表情包
 - **本地库**：图片按 pHash 前两位分桶存本地文件系统，元数据存数据库，不依赖 QQ 收藏夹
-- **自主发送**：注册 ChatLuna 工具 `sticker_send`，AI 根据表达意图自主选图并发送
+- **自主发送**：注册 ChatLuna 工具，AI 根据表达意图自主选图并发送
+  - 默认单步模式：`sticker_send(intent)` 直接选图发送
+  - 两步模式（开启 `preLLMSelection` 且未启用语义匹配）：先用 `sticker_search(intent)` 取候选，再用 `sticker_send(pHash)` 发送；启用语义匹配时忽略 `preLLMSelection`
+  - 工具须以函数调用方式使用，在回复正文里写工具名或参数不会发送任何图片；预设提示词中建议写明这一点
 - **语义匹配（可选）**：用 ChatLuna embedding 模型把 `intent` 和表情包描述编码成向量，向量持久化在数据库 `sticker_meta` 表内，启动时加载到纯 JS 内存索引做余弦相似度检索；未启用、模型不可用或未命中时自动回退到关键词匹配
 - **过期淘汰**：
   - 未被收藏的追踪记录超过 `occurrenceTtlDays`（默认 10 天）未再出现 → 清理记录与本地图片
@@ -21,6 +24,39 @@ ChatLuna 扩展插件，让模型自主判断、收藏、发送群聊表情包�
 ```bash
 npm install koishi-plugin-chatluna koishi-plugin-chatluna-sticker
 ```
+
+插件依赖 `database` 与 `chatluna` 服务。
+
+## 指令
+
+| 指令 | 说明 | 权限 |
+|---|---|---|
+| `sticker.list -p / -c / -f` | 查看待审 / 已收藏 / 判断失败列表 | 默认 |
+| `sticker.send <pHash>` | 手动发送指定表情 | 默认 |
+| `sticker.stat` | 查看本地库统计 | 默认 |
+| `sticker.retry <pHash>` | 重试对指定图片的模型判断 | 3 |
+| `sticker.prune` | 清理未收藏且超期的记录及其本地图片 | 3 |
+| `sticker.retry.all` | 清除所有判断失败状态，图片再次出现时重新判断 | 4 |
+| `sticker.rebuild-vdb` | 重建向量索引（需启用语义匹配） | 4 |
+
+## 主要配置
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `storageDir` | `data/sticker-library` | 本地图片库目录 |
+| `judgeModel` | 无 | 判断是否收藏的 ChatLuna 模型，须支持图片输入 |
+| `judgeThreshold` | `5` | 图片出现次数达到此值后提交模型判断 |
+| `judgeTimeoutMinutes` | `10` | 单次判断超时时间（分钟） |
+| `phashThreshold` | `5` | pHash 汉明距离不超过该值视为同一张图 |
+| `maxSendableImages` | `1000` | 已收藏图片数量上限 |
+| `occurrenceTtlDays` | `10` | 未收藏记录的保留天数 |
+| `enableSemanticMatch` | `false` | 是否启用 embedding 语义匹配 |
+| `embeddingModel` | 无 | 生成向量的 ChatLuna embedding 模型 |
+| `embeddingConcurrency` | `3` | 生成向量的最大并发数 |
+| `minSemanticSimilarity` | `0.3` | 余弦相似度最低阈值 |
+| `sendCandidatePoolSize` | `100` | 发送时的候选池大小 |
+| `preLLMSelection` | `false` | 是否使用两步模式（语义匹配启用时忽略） |
+| `preLLMSelectionTopK` | `5` | 两步模式返回的候选数量上限 |
 
 ## 向量索引设计说明
 
