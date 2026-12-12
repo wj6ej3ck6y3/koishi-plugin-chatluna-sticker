@@ -8,6 +8,7 @@ export interface Config {
   maxSendableImages: number
   occurrenceTtlDays: number
   judgeTimeoutMinutes: number
+  judgeConcurrency: number
   sendCandidatePoolSize: number
   // 语义匹配
   enableSemanticMatch: boolean
@@ -51,6 +52,14 @@ export const Config: Schema<Config> = Schema.object({
       '建议设置为大于模型最长响应时间，通常 10 分钟足够。'
     ),
 
+  judgeConcurrency: Schema.number()
+    .default(3)
+    .min(1)
+    .description(
+      '模型判断收藏的最大并发数。批量判断（如超时恢复、sticker.retry all）按每批 10 张分批，' +
+      '批内最多同时向判断模型发送此数量的请求。本地模型算力有限时请调低。'
+    ),
+
   maxSendableImages: Schema.number()
     .default(1000)
     .min(1)
@@ -63,7 +72,7 @@ export const Config: Schema<Config> = Schema.object({
     .default(false)
     .description(
       '是否启用 embedding 语义匹配。启用后 sticker_send 优先把 intent 编码为向量，' +
-      '在 luna-vdb 索引中检索 top-K，取 top-1。' +
+      '在内存向量索引中检索 top-K，取 top-1。' +
       '未启用 / 模型不可用 / 无命中时回退到关键词匹配。'
     ),
   embeddingModel: Schema.dynamic('embeddings')

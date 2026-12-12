@@ -9,6 +9,25 @@ import { StickerOccurrence, type StickerMeta } from './database'
 const HASH_BITS = 8           // imghash 网格边长 → 8×8 = 64 bit
 const HASH_LENGTH = 16        // 64-bit = 16 个十六进制字符
 
+/** 单张图判断结果：skipped 为被占用/状态不符/无记录；vision_unsupported 表示模型不支持图片 */
+export type JudgeOutcome =
+  | 'collected'
+  | 'rejected'
+  | 'failed'
+  | 'skipped'
+  | 'vision_unsupported'
+
+export interface JudgeBatchSummary {
+  total: number
+  collected: number
+  rejected: number
+  failed: number
+  skipped: number
+  aborted: boolean
+}
+
+const JUDGE_BATCH = 10 // 批量判断每批张数
+
 export interface OccurrenceResult {
   canonicalHash: string
   count: number
@@ -167,8 +186,9 @@ class MemoryVectorIndex {
 
 export class StickerLibrary {
   private judgeModelRef: any = null
-  private judgeSemaphore = new Semaphore(3)
+  private judgeSemaphore: Semaphore
   private judging = new Set<string>()
+  private rejudging = false
 
   private embeddingModelRef: any = null
   private embeddingSemaphore: Semaphore
@@ -180,6 +200,7 @@ export class StickerLibrary {
 
   constructor(private ctx: Context, private config: Config) {
     this.embeddingSemaphore = new Semaphore(this.config.embeddingConcurrency ?? 3)
+    this.judgeSemaphore = new Semaphore(this.config.judgeConcurrency ?? 3)
     ctx.on('ready', async () => {
       try {
         this.judgeModelRef = await ctx.chatluna.createChatModel(config.judgeModel)
@@ -323,25 +344,111 @@ export class StickerLibrary {
   }
 
   // ── 模型判断入口 ──────────────────────────────────────
-  async handlePending(pHash: string) {
+  get judgeReady(): boolean {
+    return !!this.judgeModelRef?.value
+  }
+
+  async handlePending(pHash: string): Promise<JudgeOutcome> {
     if (!this.judgeModelRef?.value) {
       this.ctx.logger.error(
         `[sticker] 模型 ${this.config.judgeModel} 不可用，跳过对 ${pHash} 的判断。` +
         `请检查 judgeModel 配置与 Chatluna 模型加载状态。`
       )
-      return
+      return 'skipped'
     }
     const rows = await this.ctx.database.get('sticker_occurrence', { pHash })
-    if (!rows.length) return
-    if (rows[0].status !== 'pending_review') return
+    if (!rows.length) return 'skipped'
+    if (rows[0].status !== 'pending_review') return 'skipped'
 
     const buf = await this.readImage(pHash)
     if (!buf) {
       this.ctx.logger.error(`[sticker] 无法读取图片文件 ${pHash}，跳过判断`)
-      return
+      return 'skipped'
     }
 
-    await this.judgeByModel(pHash, buf)
+    return this.judgeByModel(pHash, buf)
+  }
+
+  /**
+   * 批量判断：每批 JUDGE_BATCH 张、批内 Promise.all 并发，
+   * 实际并发由 judgeSemaphore（judgeConcurrency）限流；每批后输出进度。
+   * 模型不支持图片时中止剩余批次。
+   */
+  private async runJudgeBatches(
+    hashes: string[],
+    worker: (pHash: string) => Promise<JudgeOutcome>,
+    label: string
+  ): Promise<JudgeBatchSummary> {
+    const summary: JudgeBatchSummary = {
+      total: hashes.length, collected: 0, rejected: 0, failed: 0, skipped: 0, aborted: false,
+    }
+    for (let i = 0; i < hashes.length; i += JUDGE_BATCH) {
+      const batch = hashes.slice(i, i + JUDGE_BATCH)
+      const results = await Promise.all(batch.map(async h => {
+        try {
+          return await worker(h)
+        } catch (e) {
+          this.ctx.logger.error(`[sticker] ${label} ${h} 失败:`, e)
+          return 'failed' as JudgeOutcome
+        }
+      }))
+      for (const r of results) {
+        if (r === 'collected') summary.collected++
+        else if (r === 'rejected') summary.rejected++
+        else if (r === 'skipped') summary.skipped++
+        else {
+          summary.failed++
+          if (r === 'vision_unsupported') summary.aborted = true
+        }
+      }
+      if (hashes.length > JUDGE_BATCH) {
+        this.ctx.logger.info(
+          `[sticker] ${label}进度: ${Math.min(i + JUDGE_BATCH, hashes.length)}/${hashes.length}`
+        )
+      }
+      if (summary.aborted) {
+        this.ctx.logger.error(`[sticker] ${label}：判断模型不支持图片输入，已中止剩余批次`)
+        break
+      }
+    }
+    return summary
+  }
+
+  /**
+   * 重判全部已收藏表情（后台批量）。已有任务进行中返回 null。
+   * done 在全部批次结束后 resolve 汇总；被判不合适的会从收藏库移除。
+   */
+  async startRejudgeAll(): Promise<{ total: number; done: Promise<JudgeBatchSummary> } | null> {
+    if (this.rejudging) return null
+    this.rejudging = true // 同步占位，避免并发启动
+    try {
+      const metas = await this.ctx.database.get('sticker_meta', {})
+      const hashes = metas.map(m => m.pHash)
+      if (!hashes.length) {
+        this.rejudging = false
+        return {
+          total: 0,
+          done: Promise.resolve({ total: 0, collected: 0, rejected: 0, failed: 0, skipped: 0, aborted: false }),
+        }
+      }
+      this.ctx.logger.info(`[sticker] 开始重判全部已收藏表情：${hashes.length} 张`)
+      const done = this.runJudgeBatches(hashes, async h => {
+        const r = await this.rejudgeOne(h)
+        return r === 'missing' || r === 'busy' ? 'skipped' : r
+      }, '全部重判')
+        .then(s => {
+          this.ctx.logger.info(
+            `[sticker] 全部重判完成：保留 ${s.collected}，移除 ${s.rejected}，` +
+            `失败 ${s.failed}，跳过 ${s.skipped}` + (s.aborted ? '（已中止）' : '')
+          )
+          return s
+        })
+        .finally(() => { this.rejudging = false })
+      return { total: hashes.length, done }
+    } catch (e) {
+      this.rejudging = false
+      throw e
+    }
   }
 
   private async tryAcquireJudge(pHash: string): Promise<string | null> {
@@ -378,16 +485,17 @@ export class StickerLibrary {
   }
 
   // ── 模型判断 ──────────────────────────────────────────
-  private async judgeByModel(pHash: string, buf: Buffer) {
-    if (this.judging.has(pHash)) return
+  private async judgeByModel(pHash: string, buf: Buffer): Promise<JudgeOutcome> {
+    if (this.judging.has(pHash)) return 'skipped'
 
     const token = await this.tryAcquireJudge(pHash)
     if (!token) {
       this.ctx.logger.debug(`[sticker] ${pHash} 已被占用或状态不符，跳过`)
-      return
+      return 'skipped'
     }
 
     this.judging.add(pHash)
+    let outcome: JudgeOutcome = 'failed'
 
     try {
       await this.judgeSemaphore.acquire()
@@ -459,14 +567,17 @@ export class StickerLibrary {
             }
           }
 
+          // 重判已收藏图片时保留原使用次数与收藏时间
+          const prev = (await this.ctx.database.get('sticker_meta', { pHash }))[0]
+
           // 向量随 meta 原子写入数据库
           await this.ctx.database.upsert('sticker_meta', [{
             pHash,
             tags,
             description: desc,
             usageHint: hint,
-            useCount: 0,
-            collectedAt: Date.now(),
+            useCount: prev?.useCount ?? 0,
+            collectedAt: prev?.collectedAt || Date.now(),
             ...embFields,
           }])
 
@@ -485,6 +596,7 @@ export class StickerLibrary {
             (embFields.embedding ? '（已入库向量）' : '（无向量，待 rebuild 补）')
           )
           await this.enforceLibraryLimit()
+          outcome = 'collected'
         } else {
           const wasCollected = await this.evictFromCollection(pHash)
           await this.releaseJudge(pHash, token, { status: 'rejected' })
@@ -492,6 +604,7 @@ export class StickerLibrary {
             `[sticker] 模型拒绝 ${pHash}` +
             (wasCollected ? '（已从收藏库移除）' : '（已清理本地文件）')
           )
+          outcome = 'rejected'
         }
       } catch (e: any) {
         const errMsg = String(e?.message ?? e ?? '未知错误')
@@ -508,16 +621,21 @@ export class StickerLibrary {
             `[sticker] 模型判断失败 pHash=${pHash}: ${errMsg}`
           )
         }
+        // 已在收藏库中的图片（重判）失败时保持 collected，避免可发送图状态错乱
+        const stillCollected =
+          (await this.ctx.database.get('sticker_meta', { pHash })).length > 0
         await this.releaseJudge(pHash, token, {
-          status: 'judge_failed',
+          status: stillCollected ? 'collected' : 'judge_failed',
           judgeError: errMsg.slice(0, 500),
         })
+        outcome = visionUnsupported ? 'vision_unsupported' : 'failed'
       } finally {
         this.judgeSemaphore.release()
       }
     } finally {
       this.judging.delete(pHash)
     }
+    return outcome
   }
 
   private isVisionUnsupportedError(msg: string): boolean {
@@ -744,13 +862,19 @@ export class StickerLibrary {
 
   // ── 手动重试判断 ──────────────────────────────────────
   async retryJudge(pHash: string): Promise<boolean> {
+    const r = await this.rejudgeOne(pHash)
+    return r !== 'missing' && r !== 'busy'
+  }
+
+  /** 重置为待审并立即判断；missing=图片文件不存在，busy=正在判断中 */
+  private async rejudgeOne(pHash: string): Promise<JudgeOutcome | 'missing' | 'busy'> {
     const buf = await this.readImage(pHash)
-    if (!buf) return false
+    if (!buf) return 'missing'
 
     const rows = await this.ctx.database.get('sticker_occurrence', { pHash })
     if (rows[0]?.status === 'judging') {
       this.ctx.logger.warn(`[sticker] ${pHash} 正在判断中，忽略本次重试`)
-      return false
+      return 'busy'
     }
 
     await this.ctx.database.set(
@@ -758,8 +882,7 @@ export class StickerLibrary {
       { pHash },
       { status: 'pending_review', judgeError: '' }
     )
-    await this.judgeByModel(pHash, buf)
-    return true
+    return this.judgeByModel(pHash, buf)
   }
 
   async recoverStuckJudges(): Promise<number> {
@@ -772,6 +895,7 @@ export class StickerLibrary {
     })
 
     let recovered = 0
+    const recoveredHashes: string[] = []
     for (const row of stuck) {
       await this.ctx.database.set(
         'sticker_occurrence',
@@ -794,9 +918,13 @@ export class StickerLibrary {
         `（超过 ${this.config.judgeTimeoutMinutes} 分钟），已重置并重新提交`
       )
 
-      this.handlePending(row.pHash).catch(e =>
-        this.ctx.logger.error(`[sticker] 恢复判断 ${row.pHash} 失败:`, e)
-      )
+      recoveredHashes.push(row.pHash)
+    }
+
+    // 统一走批处理（分批并发 + 进度），后台执行不阻塞扫描
+    if (recoveredHashes.length) {
+      this.runJudgeBatches(recoveredHashes, h => this.handlePending(h), '超时恢复判断')
+        .catch(e => this.ctx.logger.error('[sticker] 恢复判断批处理失败:', e))
     }
 
     if (recovered) {

@@ -2,6 +2,8 @@
 
 [![npm](https://img.shields.io/npm/v/koishi-plugin-chatluna-sticker?style=flat-square)](https://www.npmjs.com/package/koishi-plugin-chatluna-sticker)
 
+更新记录见 [更新日志](./更新日志.md)。
+
 ChatLuna 扩展插件，让模型自主判断、收藏、发送群聊表情包。支持 pHash 去重、多模态模型判断、本地文件存储，以及可选的 embedding 语义匹配。
 
 ## 功能
@@ -29,15 +31,20 @@ npm install koishi-plugin-chatluna koishi-plugin-chatluna-sticker
 
 ## 指令
 
-| 指令 | 说明 | 权限 |
-|---|---|---|
-| `sticker.list -p / -c / -f` | 查看待审 / 已收藏 / 判断失败列表 | 默认 |
-| `sticker.send <pHash>` | 手动发送指定表情 | 默认 |
-| `sticker.stat` | 查看本地库统计 | 默认 |
-| `sticker.retry <pHash>` | 重试对指定图片的模型判断 | 3 |
-| `sticker.prune` | 清理未收藏且超期的记录及其本地图片 | 3 |
-| `sticker.retry.all` | 清除所有判断失败状态，图片再次出现时重新判断 | 4 |
-| `sticker.rebuild-vdb` | 重建向量索引（需启用语义匹配） | 4 |
+根指令 `sticker` 也可写作 `表情包`；子指令的中文别名可接在 `sticker.` 或 `表情包.` 之后（如 `表情包.統計`）。
+
+| 指令 | 别名 | 说明 | 权限 |
+|---|---|---|---|
+| `sticker.list -p / -c / -f` | `.列表` | 查看待审 / 已收藏 / 判断失败列表 | 默认 |
+| `sticker.send <pHash>` | `.發送` `.发送` | 手动发送指定表情 | 默认 |
+| `sticker.stat` | `.統計` `.统计` | 查看本地库统计 | 默认 |
+| `sticker.retry <pHash>` | `.重判` | 重试对指定图片的模型判断 | 3 |
+| `sticker.retry all`（或 `All`） | `.重判 all` | 后台分批重判全部已收藏表情；被判不合适的会从收藏库移除；保留原使用次数与收藏时间 | 4（在指令内判断） |
+| `sticker.prune` | `.清理` | 清理未收藏且超期的记录及其本地图片 | 3 |
+| `sticker.retry.error` | `.重判.錯誤` `.重判.错误` | 清除所有判断失败状态，图片再次出现时重新判断 | 4 |
+| `sticker.rebuild-vdb` | `.向量重建` | 重建向量索引（需启用语义匹配） | 4 |
+
+> 带参数的指令（如 `retry`）用空格分隔时，后面的词会被当作参数；子指令请用点号连接，例如 `sticker.retry.error`、`表情包.重判.錯誤`。
 
 ## 主要配置
 
@@ -47,6 +54,7 @@ npm install koishi-plugin-chatluna koishi-plugin-chatluna-sticker
 | `judgeModel` | 无 | 判断是否收藏的 ChatLuna 模型，须支持图片输入 |
 | `judgeThreshold` | `5` | 图片出现次数达到此值后提交模型判断 |
 | `judgeTimeoutMinutes` | `10` | 单次判断超时时间（分钟） |
+| `judgeConcurrency` | `3` | 模型判断的最大并发数；批量判断每批 10 张 |
 | `phashThreshold` | `5` | pHash 汉明距离不超过该值视为同一张图 |
 | `maxSendableImages` | `1000` | 已收藏图片数量上限 |
 | `occurrenceTtlDays` | `10` | 未收藏记录的保留天数 |
