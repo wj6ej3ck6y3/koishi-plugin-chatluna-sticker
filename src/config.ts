@@ -56,8 +56,8 @@ export const Config: Schema<Config> = Schema.object({
     .default(3)
     .min(1)
     .description(
-      '模型判断收藏的最大并发数。批量判断（如超时恢复、sticker.retry all）按每批 10 张分批，' +
-      '批内最多同时向判断模型发送此数量的请求。本地模型算力有限时请调低。'
+      '模型判断收藏的最大并发数。批量判断（如超时恢复、sticker.retry all）每批张数即此值，' +
+      '每批同时向判断模型发送此数量的请求。'
     ),
 
   maxSendableImages: Schema.number()

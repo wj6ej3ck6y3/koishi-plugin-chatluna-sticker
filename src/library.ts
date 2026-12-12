@@ -26,8 +26,6 @@ export interface JudgeBatchSummary {
   aborted: boolean
 }
 
-const JUDGE_BATCH = 10 // 批量判断每批张数
-
 export interface OccurrenceResult {
   canonicalHash: string
   count: number
@@ -73,6 +71,11 @@ function deserializeVector(s: string, expectDim?: number): Float32Array | null {
 }
 
 // ── 文本哈希（用于检测描述变更、复用向量） ────────────────
+/** 暂态网络错误（连接被重置等），值得重试 */
+function isTransientNetError(msg: string): boolean {
+  return /ECONNRESET|fetch failed|socket hang up/i.test(msg)
+}
+
 function hashText(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 32)
 }
@@ -370,8 +373,7 @@ export class StickerLibrary {
   }
 
   /**
-   * 批量判断：每批 JUDGE_BATCH 张、批内 Promise.all 并发，
-   * 实际并发由 judgeSemaphore（judgeConcurrency）限流；每批后输出进度。
+   * 批量判断：每批张数即 judgeConcurrency，批内 Promise.all 并发；每批后输出进度。
    * 模型不支持图片时中止剩余批次。
    */
   private async runJudgeBatches(
@@ -382,8 +384,9 @@ export class StickerLibrary {
     const summary: JudgeBatchSummary = {
       total: hashes.length, collected: 0, rejected: 0, failed: 0, skipped: 0, aborted: false,
     }
-    for (let i = 0; i < hashes.length; i += JUDGE_BATCH) {
-      const batch = hashes.slice(i, i + JUDGE_BATCH)
+    const batchSize = Math.max(1, this.config.judgeConcurrency ?? 3)
+    for (let i = 0; i < hashes.length; i += batchSize) {
+      const batch = hashes.slice(i, i + batchSize)
       const results = await Promise.all(batch.map(async h => {
         try {
           return await worker(h)
@@ -401,9 +404,9 @@ export class StickerLibrary {
           if (r === 'vision_unsupported') summary.aborted = true
         }
       }
-      if (hashes.length > JUDGE_BATCH) {
+      if (hashes.length > batchSize) {
         this.ctx.logger.info(
-          `[sticker] ${label}进度: ${Math.min(i + JUDGE_BATCH, hashes.length)}/${hashes.length}`
+          `[sticker] ${label}进度: ${Math.min(i + batchSize, hashes.length)}/${hashes.length}`
         )
       }
       if (summary.aborted) {
@@ -501,7 +504,9 @@ export class StickerLibrary {
       await this.judgeSemaphore.acquire()
       try {
         const model = this.judgeModelRef.value
-        const result = await model.invoke([
+        // 与向量请求一致：先错开 20ms，再对暂态网络错误最多重试 3 次
+        await new Promise(resolve => setTimeout(resolve, 20))
+        const messages = [
           {
             role: 'system',
             content:
@@ -524,7 +529,17 @@ export class StickerLibrary {
               { type: 'text', text: '这张图是否值得收藏为表情包？' },
             ],
           },
-        ])
+        ]
+        let result: any
+        for (let attempt = 0; ; attempt++) {
+          try {
+            result = await model.invoke(messages)
+            break
+          } catch (e: any) {
+            if (attempt >= 2 || !isTransientNetError(String(e?.message ?? e))) throw e
+            await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)))
+          }
+        }
 
         const text =
           typeof result.content === 'string'
@@ -688,7 +703,7 @@ export class StickerLibrary {
           return Array.isArray(vec) && vec.length ? (vec as number[]) : null
         } catch (e: any) {
           const msg = String(e?.message ?? e)
-          const isTransient = /ECONNRESET|fetch failed|socket hang up/i.test(msg)
+          const isTransient = isTransientNetError(msg)
 
           if (!isTransient || i === 2) {
             this.ctx.logger.warn('[sticker] embedding 生成失败:', e)

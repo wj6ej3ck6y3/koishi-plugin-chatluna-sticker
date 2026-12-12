@@ -54,7 +54,7 @@ npm install koishi-plugin-chatluna koishi-plugin-chatluna-sticker
 | `judgeModel` | 无 | 判断是否收藏的 ChatLuna 模型，须支持图片输入 |
 | `judgeThreshold` | `5` | 图片出现次数达到此值后提交模型判断 |
 | `judgeTimeoutMinutes` | `10` | 单次判断超时时间（分钟） |
-| `judgeConcurrency` | `3` | 模型判断的最大并发数；批量判断每批 10 张 |
+| `judgeConcurrency` | `3` | 模型判断的最大并发数；批量判断每批张数即此值 |
 | `phashThreshold` | `5` | pHash 汉明距离不超过该值视为同一张图 |
 | `maxSendableImages` | `1000` | 已收藏图片数量上限 |
 | `occurrenceTtlDays` | `10` | 未收藏记录的保留天数 |
