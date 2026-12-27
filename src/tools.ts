@@ -31,7 +31,10 @@ function toImageElement(buf: Buffer) {
 const SEND_DESC = '发送表情包图片。想用表情包或图片回复、表达情绪时，须以函数调用方式使用；在回复正文里写工具名或参数不会发送任何图片。'
 const SEARCH_DESC = '检索表情包图片候选（不发图），想用表情包或图片回复时先调用，再用 sticker_send(pHash) 发送。须以函数调用方式使用，写在正文里无效。'
 const SEND_HASH_DESC = '发送表情包图片，pHash 须来自 sticker_search，勿编造。须以函数调用方式使用，写在正文里无效。'
-const INTENT_DESC = '情绪/场景关键词，空格分隔，勿用整句'
+// 语义匹配时用描述句（与入库描述同构）；关键词匹配时用零散词
+const intentDesc = (config: Config) => config.enableSemanticMatch
+  ? '用一句话描述想发的图，需包含情绪、动作和使用场景。不要虚构过多外观细节'
+  : '情绪/场景关键词，空格分隔，勿用整句'
 const PHASH_DESC = 'sticker_search 返回的 16 位 pHash'
 
 const STICKER_META = {
@@ -113,7 +116,7 @@ function createSingleStepSendTool(library: StickerLibrary, config: Config) {
       name: 'sticker_send',
       description: SEND_DESC,
       schema: z.object({
-        intent: z.string().describe(INTENT_DESC),
+        intent: z.string().describe(intentDesc(config)),
       }),
     }
   )
@@ -182,7 +185,7 @@ function createSearchTool(
       name: 'sticker_search',
       description: SEARCH_DESC,
       schema: z.object({
-        intent: z.string().describe(INTENT_DESC),
+        intent: z.string().describe(intentDesc(config)),
       }),
     }
   )
