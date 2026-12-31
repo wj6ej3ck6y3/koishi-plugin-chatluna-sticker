@@ -2,6 +2,7 @@ import { Schema } from 'koishi'
 
 export interface Config {
   storageDir: string
+  collectPrivate: boolean
   judgeThreshold: number
   judgeModel: string
   phashThreshold: number
@@ -24,6 +25,9 @@ export const Config: Schema<Config> = Schema.object({
   storageDir: Schema.string().default('data/sticker-library')
     .description('本地图片库目录，图片按 pHash 前两位分桶存储。'),
 
+  collectPrivate: Schema.boolean()
+    .default(false)
+    .description('是否同时收集私聊收到的图片。开启后私聊图片达到判断次数也可能被收藏，并在群聊中发出。'),
   judgeThreshold: Schema.number()
     .default(5)
     .min(1)

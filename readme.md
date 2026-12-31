@@ -8,7 +8,7 @@ ChatLuna 扩展插件，让模型自主判断、收藏、发送群聊表情包�
 
 ## 功能
 
-- **自动追踪**：监听群聊中的图片/表情，用 64-bit pHash 去重，全局累计出现次数
+- **自动追踪**：监听群聊中的图片/表情（开启 `collectPrivate` 后也包括私聊），用 64-bit pHash 去重，全局累计出现次数
 - **自动收藏**：一张图出现次数达到阈值后，由 ChatLuna 多模态模型判断是否值得收藏为表情包
 - **本地库**：图片按 pHash 前两位分桶存本地文件系统，元数据存数据库，不依赖 QQ 收藏夹
 - **自主发送**：注册 ChatLuna 工具，AI 根据表达意图自主选图并发送
@@ -52,6 +52,7 @@ npm install koishi-plugin-chatluna koishi-plugin-chatluna-sticker
 |---|---|---|
 | `storageDir` | `data/sticker-library` | 本地图片库目录 |
 | `judgeModel` | 无 | 判断是否收藏的 ChatLuna 模型，须支持图片输入 |
+| `collectPrivate` | `false` | 是否同时收集私聊图片；开启后私聊图片也可能被收藏并在群聊中发出 |
 | `judgeThreshold` | `5` | 图片出现次数达到此值后提交模型判断 |
 | `judgeTimeoutMinutes` | `10` | 单次判断超时时间（分钟） |
 | `judgeConcurrency` | `3` | 模型判断的最大并发数；批量判断每批张数即此值 |

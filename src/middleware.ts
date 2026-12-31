@@ -4,7 +4,7 @@ import { StickerLibrary } from './library'
 
 export function apply(ctx: Context, config: Config, library: StickerLibrary) {
   ctx.middleware(async (session, next) => {
-    if (!session.guildId) return next() // 只在群聊收集
+    if (!session.guildId && !config.collectPrivate) return next() // 私聊图片仅在开启时收集
 
     const images = (session.elements ?? []).filter(
       el => el.type === 'img' || el.type === 'image' || el.type === 'face'
